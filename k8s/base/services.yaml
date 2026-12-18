@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: Service
+metadata: { name: maxup-frontend }
+spec:
+  selector: { app.kubernetes.io/name: maxup-frontend }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: maxup-api }
+spec:
+  selector: { app.kubernetes.io/name: maxup-api }
+  ports: [{ name: http, port: 3000, targetPort: http }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: maxup-postgres }
+spec:
+  clusterIP: None
+  selector: { app.kubernetes.io/name: maxup-postgres }
+  ports: [{ name: postgres, port: 5432, targetPort: postgres }]

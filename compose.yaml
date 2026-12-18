@@ -29,6 +29,7 @@ services:
       FRONTEND_ORIGIN: http://localhost:4200
     ports:
       - "3000:3000"
+    command: sh -c "npm run migrate && npm start"
     depends_on:
       db:
         condition: service_healthy
@@ -43,7 +44,7 @@ services:
       context: .
       dockerfile: Dockerfile.frontend
     ports:
-      - "4200:4200"
+      - "4200:8080"
     depends_on:
       api:
         condition: service_healthy

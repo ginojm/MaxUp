@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: maxup-api
+  labels: { app.kubernetes.io/name: maxup-api, app.kubernetes.io/part-of: maxup }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app.kubernetes.io/name: maxup-api } }
+  template:
+    metadata: { labels: { app.kubernetes.io/name: maxup-api, app.kubernetes.io/part-of: maxup } }
+    spec:
+      initContainers:
+        - name: migrate
+          image: ghcr.io/ginojm/maxup/api:unset
+          command: ["npm", "run", "migrate"]
+          envFrom: [{ secretRef: { name: maxup-runtime } }]
+      containers:
+        - name: api
+          image: ghcr.io/ginojm/maxup/api:unset
+          ports: [{ name: http, containerPort: 3000 }]
+          envFrom: [{ secretRef: { name: maxup-runtime } }]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true }
+          readinessProbe: { httpGet: { path: /api/health, port: http }, initialDelaySeconds: 5 }
+          livenessProbe: { httpGet: { path: /api/health, port: http }, initialDelaySeconds: 15 }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { cpu: 500m, memory: 256Mi } }
