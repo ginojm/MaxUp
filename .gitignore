@@ -1,1 +1,9 @@
 node_modules
+.env
+.env.*
+!.env.example
+deploy/env/*.env
+deploy/secrets/
+*.dump
+.angular/cache
+dist

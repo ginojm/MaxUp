@@ -1,0 +1,21 @@
+http:
+  middlewares:
+    maxup-staging-chain:
+      chain:
+        middlewares:
+          - maxup-forwardauth@file
+          - security-headers@file
+          - staging-noindex@file
+  routers:
+    maxup-staging:
+      rule: "Host(`__MAXUP_STAGING_DOMAIN__`)"
+      entryPoints: [websecure]
+      middlewares: [maxup-staging-chain]
+      service: maxup-staging
+      tls:
+        certResolver: letsencrypt
+  services:
+    maxup-staging:
+      loadBalancer:
+        servers:
+          - url: http://maxup-staging-app:3000

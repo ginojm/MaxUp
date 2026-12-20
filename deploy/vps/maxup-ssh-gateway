@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ENVIRONMENT="${1:?environment is required}"
+read -r COMMAND ARG1 ARG2 EXTRA <<< "${SSH_ORIGINAL_COMMAND:-}"
+case "$ENVIRONMENT:$COMMAND" in
+  staging:maxup-staging-check)
+    [ -z "${ARG1:-}${ARG2:-}${EXTRA:-}" ] || { echo 'invalid check command' >&2; exit 2; }
+    exec sudo -n /usr/local/sbin/maxup-staging-check
+    ;;
+  production:maxup-production-check)
+    [ -z "${ARG1:-}${ARG2:-}${EXTRA:-}" ] || { echo 'invalid check command' >&2; exit 2; }
+    exec sudo -n /usr/local/sbin/maxup-production-check
+    ;;
+  staging:maxup-staging-deploy)
+    [[ "${ARG1:-}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'invalid digest' >&2; exit 2; }
+    [[ "${ARG2:-}" =~ ^[0-9a-f]{40}$ ]] || { echo 'invalid commit' >&2; exit 2; }
+    [ -z "${EXTRA:-}" ] || { echo 'invalid deploy command' >&2; exit 2; }
+    exec sudo -n /usr/local/sbin/maxup-staging-deploy "$ARG1" "$ARG2"
+    ;;
+  production:maxup-production-deploy)
+    [[ "${ARG1:-}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'invalid digest' >&2; exit 2; }
+    [[ "${ARG2:-}" =~ ^[0-9a-f]{40}$ ]] || { echo 'invalid commit' >&2; exit 2; }
+    [ -z "${EXTRA:-}" ] || { echo 'invalid deploy command' >&2; exit 2; }
+    exec sudo -n /usr/local/sbin/maxup-production-deploy "$ARG1" "$ARG2"
+    ;;
+  *) echo 'command not allowed' >&2; exit 126 ;;
+esac

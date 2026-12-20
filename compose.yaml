@@ -1,24 +1,12 @@
-services:
-  db:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_DB: maxup
-      POSTGRES_USER: maxup
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-maxup_local_dev}
-    ports:
-      - "5432:5432"
-    volumes:
-      - maxup-data:/var/lib/postgresql/data
-      - ./database/init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U maxup -d maxup"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
+name: ${COMPOSE_PROJECT_NAME:-maxup-local}
 
-  api:
+services:
+  app:
+    image: ${MAXUP_IMAGE_REPOSITORY:-maxup-app:local}${MAXUP_IMAGE_DIGEST:+@${MAXUP_IMAGE_DIGEST}}
     build:
-      context: ./api
+      context: .
+      dockerfile: Dockerfile
+    container_name: ${MAXUP_APP_CONTAINER:-maxup-local-app}
     environment:
       PORT: 3000
       PGHOST: db
@@ -26,28 +14,72 @@ services:
       PGDATABASE: maxup
       PGUSER: maxup
       PGPASSWORD: ${POSTGRES_PASSWORD:-maxup_local_dev}
-      FRONTEND_ORIGIN: http://localhost:4200
-    ports:
-      - "3000:3000"
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:4200}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-1025}
     command: sh -c "npm run migrate && npm start"
     depends_on:
       db:
         condition: service_healthy
+    networks: [maxup-internal, maxup-proxy]
+    restart: unless-stopped
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 15s
+    labels:
+      traefik.enable: "${MAXUP_TRAEFIK_ENABLE:-false}"
+      traefik.docker.network: ${MAXUP_TRAEFIK_NETWORK:-maxup-local-proxy}
+      traefik.http.routers.maxup.rule: Host(`${MAXUP_DOMAIN:-localhost}`)
+      traefik.http.routers.maxup.entrypoints: ${MAXUP_TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.maxup.tls: "true"
+      traefik.http.routers.maxup.tls.certresolver: ${MAXUP_TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.maxup.middlewares: ${MAXUP_TRAEFIK_MIDDLEWARES:-}
+      traefik.http.services.maxup.loadbalancer.server.port: "3000"
 
-  frontend:
-    build:
-      context: .
-      dockerfile: Dockerfile.frontend
-    ports:
-      - "4200:8080"
-    depends_on:
-      api:
-        condition: service_healthy
+  db:
+    image: postgres:17-alpine
+    container_name: ${MAXUP_DB_CONTAINER:-maxup-local-db}
+    environment:
+      POSTGRES_DB: maxup
+      POSTGRES_USER: maxup
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-maxup_local_dev}
+    volumes:
+      - maxup-data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    networks: [maxup-internal]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U maxup -d maxup"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    container_name: ${MAXUP_MAILPIT_CONTAINER:-maxup-local-mailpit}
+    profiles: [staging]
+    networks: [maxup-internal, maxup-proxy]
+    restart: unless-stopped
+    labels:
+      traefik.enable: "${MAXUP_TRAEFIK_ENABLE:-false}"
+      traefik.docker.network: ${MAXUP_TRAEFIK_NETWORK:-maxup-local-proxy}
+      traefik.http.routers.maxup-mail.rule: Host(`${MAXUP_MAIL_DOMAIN:-mail.localhost}`)
+      traefik.http.routers.maxup-mail.entrypoints: ${MAXUP_TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.maxup-mail.tls: "true"
+      traefik.http.routers.maxup-mail.middlewares: ${MAXUP_TRAEFIK_MIDDLEWARES:-}
+      traefik.http.services.maxup-mail.loadbalancer.server.port: "8025"
 
 volumes:
   maxup-data:
+    name: ${MAXUP_DB_VOLUME:-maxup-local-db-data}
+
+networks:
+  maxup-internal:
+    name: ${MAXUP_INTERNAL_NETWORK:-maxup-local-internal}
+    internal: true
+  maxup-proxy:
+    name: ${MAXUP_TRAEFIK_NETWORK:-maxup-local-proxy}
+    external: ${MAXUP_TRAEFIK_NETWORK_EXTERNAL:-false}

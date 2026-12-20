@@ -1,0 +1,11 @@
+http:
+  middlewares:
+    maxup-forwardauth:
+      forwardAuth:
+        address: "http://ginot-authelia:9091/api/authz/forward-auth?rd=https://auth.maxup.demo.ginot-solutions.fr"
+        trustForwardHeader: true
+        authResponseHeaders:
+          - Remote-User
+          - Remote-Groups
+          - Remote-Name
+          - Remote-Email

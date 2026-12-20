@@ -58,5 +58,8 @@
       "prefix": "app"
     }
   },
-  "version": 1
+  "version": 1,
+  "cli": {
+    "analytics": "03ec0350-5106-4f88-98a7-d4f5ca97a977"
+  }
 }

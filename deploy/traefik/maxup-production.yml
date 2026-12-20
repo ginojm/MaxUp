@@ -1,0 +1,19 @@
+http:
+  middlewares:
+    maxup-production-security:
+      chain:
+        middlewares:
+          - security-headers@file
+  routers:
+    maxup-production:
+      rule: "Host(`__MAXUP_PRODUCTION_DOMAIN__`)"
+      entryPoints: [websecure]
+      middlewares: [maxup-production-security]
+      service: maxup-production
+      tls:
+        certResolver: letsencrypt
+  services:
+    maxup-production:
+      loadBalancer:
+        servers:
+          - url: http://maxup-production-app:3000

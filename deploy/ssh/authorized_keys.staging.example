@@ -1,0 +1,2 @@
+# Replace DEPLOY_KEY with the dedicated GitHub Actions public key.
+restrict,command="/usr/local/sbin/maxup-ssh-gateway staging" ssh-ed25519 DEPLOY_KEY maxup-staging-actions

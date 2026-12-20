@@ -1,0 +1,76 @@
+name: MaxUp - CI/CD Production
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: maxup-production-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/maxup
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm audit --audit-level=high
+      - run: npm audit --omit=dev --audit-level=high
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci --prefix api
+      - run: npm test --prefix api
+      - run: npm audit --prefix api --audit-level=high
+      - run: npm audit --prefix api --omit=dev --audit-level=high
+      - run: docker compose config
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-deploy:
+    if: github.event_name == 'push'
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+      - uses: webfactory/ssh-agent@v0.9.1
+        with:
+          ssh-private-key: ${{ secrets.MAXUP_PRODUCTION_SSH_KEY }}
+      - name: Configure strict host identity
+        shell: bash
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' '${{ secrets.MAXUP_PRODUCTION_KNOWN_HOSTS }}' > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: Deploy immutable digest over restricted SSH
+        run: ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "${{ secrets.MAXUP_PRODUCTION_SSH_USER }}@${{ secrets.MAXUP_PRODUCTION_SSH_HOST }}" "maxup-production-deploy '${{ steps.image.outputs.digest }}' '${{ github.sha }}'"

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ENVIRONMENT="${1:?environment is required}"
+shift
+[ "$#" -gt 0 ] || set -- sh
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+. /usr/local/lib/maxup-common.sh "$ENVIRONMENT"
+compose exec app "$@"

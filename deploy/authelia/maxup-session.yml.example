@@ -1,0 +1,8 @@
+# Fragment to merge into the existing Authelia configuration after validation.
+# Do not replace the StayCraft session configuration.
+session:
+  cookies:
+    - name: ginot_maxup_session
+      domain: maxup.demo.ginot-solutions.fr
+      authelia_url: https://auth.maxup.demo.ginot-solutions.fr
+      default_redirection_url: https://maxup.demo.ginot-solutions.fr

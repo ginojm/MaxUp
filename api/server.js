@@ -1,11 +1,14 @@
 import cors from 'cors';
 import express from 'express';
 import pg from 'pg';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const { Pool } = pg;
 const port = Number(process.env.PORT ?? 3000);
 const pool = new Pool();
 const app = express();
+const publicDirectory = join(dirname(fileURLToPath(import.meta.url)), 'public');
 
 app.use(cors({ origin: process.env.FRONTEND_ORIGIN ?? 'http://localhost:4200' }));
 app.use(express.json({ limit: '16kb' }));
@@ -85,6 +88,11 @@ app.post('/api/inquiries', async (request, response, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+app.use(express.static(publicDirectory, { index: 'index.html' }));
+app.get(/^(?!\/api(?:\/|$)).*/, (_request, response) => {
+  response.sendFile(join(publicDirectory, 'index.html'));
 });
 
 app.use((error, _request, response, _next) => {

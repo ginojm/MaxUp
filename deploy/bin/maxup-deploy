@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ENVIRONMENT="${1:?environment is required}"
+DIGEST="${2:?image digest is required}"
+COMMIT="${3:?commit is required}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+. /usr/local/lib/maxup-common.sh "$ENVIRONMENT"
+
+[[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "invalid commit SHA"
+PREVIOUS_DIGEST="${MAXUP_IMAGE_DIGEST:-}"
+BACKUP_SCRIPT="${SCRIPT_DIR}/maxup-${ENVIRONMENT}-backup"
+SCHEMA_CHANGED=0
+MIGRATION_DELTA=0
+MIGRATION_ATTEMPTED=0
+
+migration_count() {
+  compose exec -T db psql -U maxup -d maxup -Atqc "SELECT COUNT(*) FROM schema_migrations" 2>/dev/null || printf '0\n'
+}
+
+on_error() {
+  log "deployment failed"
+  if [ -n "$PREVIOUS_DIGEST" ] && [ "$MIGRATION_ATTEMPTED" -eq 0 ] && [ "$SCHEMA_CHANGED" -eq 0 ]; then
+    log "attempting application-only rollback to previous digest"
+    set_digest "$PREVIOUS_DIGEST"
+    compose pull app >/dev/null && compose up -d --no-build app >/dev/null || true
+  else
+    touch "${MAXUP_ROOT}/SUSPENDED"
+    log "automatic rollback skipped; deployments suspended"
+  fi
+}
+trap on_error ERR
+
+[ ! -f "${MAXUP_ROOT}/SUSPENDED" ] || die "deployments are suspended"
+log "deploying ${COMMIT} at ${DIGEST}"
+compose up -d db
+MAXUP_SKIP_LOCK=1 "$BACKUP_SCRIPT"
+set_digest "$DIGEST"
+compose pull app
+BEFORE_MIGRATIONS="$(migration_count)"
+MIGRATION_ATTEMPTED=1
+compose run --rm --no-deps --entrypoint npm app run migrate
+AFTER_MIGRATIONS="$(migration_count)"
+MIGRATION_DELTA=$((AFTER_MIGRATIONS - BEFORE_MIGRATIONS))
+[ "$MIGRATION_DELTA" -ge 0 ] || die "migration history count decreased"
+[ "$MIGRATION_DELTA" -eq 0 ] || SCHEMA_CHANGED=1
+SCHEMA_FINGERPRINT="$(schema_fingerprint)"
+[ -n "$SCHEMA_FINGERPRINT" ] || die "unable to calculate schema fingerprint"
+MIGRATION_ATTEMPTED=0
+compose up -d --no-build app
+healthcheck
+printf '%s\n' "MAXUP_COMMIT=${COMMIT}" "MAXUP_IMAGE_DIGEST=${DIGEST}" "MIGRATIONS_APPLIED=${MIGRATION_DELTA}" "SCHEMA_FINGERPRINT=${SCHEMA_FINGERPRINT}" "DEPLOYED_AT=$(date -u +%FT%TZ)" > "${MAXUP_RELEASES}/${COMMIT}.env"
+chmod 600 "${MAXUP_RELEASES}/${COMMIT}.env"
+rm -f "${MAXUP_ROOT}/SUSPENDED"
+log "deployment completed"

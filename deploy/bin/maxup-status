@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ENVIRONMENT="${1:?environment is required}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+. /usr/local/lib/maxup-common.sh "$ENVIRONMENT"
+compose ps

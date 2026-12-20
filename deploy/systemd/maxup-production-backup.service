@@ -1,0 +1,8 @@
+[Unit]
+Description=MaxUp Production PostgreSQL Restic backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env MAXUP_REQUIRE_AUTO=0 /usr/local/sbin/maxup-production-backup

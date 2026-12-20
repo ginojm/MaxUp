@@ -1,101 +1,155 @@
-# Déploiement MaxUp
+# MaxUp — Déploiement Docker Compose
 
-## Architecture
+## Architecture retenue
 
-MaxUp est une application Angular 20 + API Express/Node 22 + PostgreSQL 17.
-Le frontend, l’API et PostgreSQL sont déployés dans deux namespaces Kubernetes
-distincts : `maxup-staging` et `maxup-production`. Les volumes, secrets et bases
-ne sont jamais partagés.
+MaxUp utilise une image applicative fusionnée et multi-stage : Angular 22 est compilé avec Node.js 24, puis l’API Node.js sert l’API et les ressources frontend statiques. PostgreSQL 17 reste un conteneur séparé, uniquement sur le réseau interne. Aucun port PostgreSQL ou applicatif n’est publié sur l’hôte ; Traefik atteint l’application par le réseau Docker.
 
-Le flux nominal est : `push develop/main -> CI -> images GHCR sha-<commit> -> déploiement automatique`.
-`main` déploie automatiquement la production après réussite de la CI ; aucune
-promotion individuelle n’est demandée. Les protections contre suppression et
-force-push restent à configurer dans GitHub. Si elles bloquent les pushes directs,
-elles doivent être ajustées par un administrateur, jamais supprimées silencieusement.
+Le VPS existant est Ubuntu 24.04 avec Docker, Docker Compose, Traefik `ginot-traefik`, Authelia, Restic, Netdata et Uptime Kuma. MaxUp ne réutilise aucun volume, secret ou réseau privé de StayCraft.
 
-## Première installation
-
-1. Préparer un cluster avec Ingress Nginx, stockage persistant et sauvegarde distante.
-   Remplacer les domaines `*.example.com` dans les Ingress et configurer DNS/TLS.
-2. Créer les namespaces :
-
-   ```bash
-   kubectl apply -f k8s/overlays/staging/namespace.yaml
-   kubectl apply -f k8s/overlays/production/namespace.yaml
-   ```
-
-3. Créer, séparément dans chaque namespace, le secret `maxup-runtime` (jamais versionné) :
-
-   ```bash
-   kubectl -n maxup-staging create secret generic maxup-runtime --from-literal=POSTGRES_PASSWORD='<mot-de-passe-staging>' --from-literal=PGPASSWORD='<mot-de-passe-staging>' --from-literal=PGHOST=maxup-postgres --from-literal=PGPORT=5432 --from-literal=PGDATABASE=maxup --from-literal=PGUSER=maxup --from-literal=FRONTEND_ORIGIN=https://staging.example.com
-   kubectl -n maxup-production create secret generic maxup-runtime --from-literal=POSTGRES_PASSWORD='<mot-de-passe-production>' --from-literal=PGPASSWORD='<mot-de-passe-production>' --from-literal=PGHOST=maxup-postgres --from-literal=PGPORT=5432 --from-literal=PGDATABASE=maxup --from-literal=PGUSER=maxup --from-literal=FRONTEND_ORIGIN=https://example.com
-   ```
-
-   Pour un GHCR privé, créer aussi un `imagePullSecret` différent par namespace.
-4. Créer le secret GitHub `KUBE_CONFIG_B64` dans les environnements `staging` et
-   `production`. Le kubeconfig doit être limité au namespace correspondant.
-5. Configurer `develop` comme staging et `main` comme production dans les règles
-   de branche, sans imposer de Pull Request si les pushes directs sont voulus.
-
-## CI/CD
-
-- `ci.yml` installe avec les lockfiles, compile Angular, teste l’API, audite npm
-  et recherche les secrets avec Gitleaks. Toute erreur bloque la publication.
-- `deploy.yml` ne s’exécute qu’après une CI réussie, déploie exactement les deux
-  images `sha-<commit>` et verrouille les déploiements par branche.
-- `latest` n’est jamais déployé. Le registre doit autoriser le cluster à tirer
-  les images.
-
-## Développement local
-
-```powershell
-Copy-Item .env.example .env
-docker compose up --build
+```text
+/opt/projects/maxup/staging/
+  compose.yml  .env  AUTO  AUTO.disabled
+  backups/  deployment-logs/  releases/  secrets/  database/
+/opt/projects/maxup/production/
+  compose.yml  .env  AUTO  AUTO.disabled
+  backups/  deployment-logs/  releases/  secrets/  database/
 ```
 
-La base est locale et isolée ; les migrations sont exécutées par l’API au démarrage.
-Les ports sont 4200, 3000 et 5432. Ne jamais réutiliser ces secrets à distance.
+- Staging : réseau externe `ginot-proxy`, domaine `maxup.demo.ginot-solutions.fr`.
+- Production : réseau externe dédié `maxup-production-proxy`, domaine à définir par l’administrateur.
+- Les utilisateurs existants `maxup-staging-deploy` et `maxup-production-deploy` sont conservés et ne sont pas ajoutés au groupe `docker`.
+
+## Installation initiale du VPS
+
+Les commandes ci-dessous sont préparées mais ne sont pas exécutées par cet agent. Elles doivent être lancées par l’administrateur sur le VPS, depuis un checkout validé.
+
+```bash
+sudo bash deploy/vps/install.sh staging
+sudo bash deploy/vps/install.sh production
+```
+
+Le script refuse l’installation si l’utilisateur de déploiement attendu n’existe pas. Il installe les fichiers Compose et les scripts en root, avec `.env` en `0600`, installe le sudoers restreint, vérifie le réseau staging et crée `maxup-production-proxy` puis y rattache `ginot-traefik`.
+
+Pour rendre le rattachement Production persistant, ajouter aussi `maxup-production-proxy` à la configuration déclarative actuelle de Traefik avant tout recréation de `ginot-traefik`. Ne pas modifier les réseaux StayCraft.
+
+Le fichier `.env` de chaque environnement doit être créé à partir de [staging.env.example](./deploy/env/staging.env.example) ou [production.env.example](./deploy/env/production.env.example), puis complété hors Git :
+
+```bash
+sudo install -o root -g root -m 600 deploy/env/staging.env.example /opt/projects/maxup/staging/.env
+sudo install -o root -g root -m 600 deploy/env/production.env.example /opt/projects/maxup/production/.env
+sudoedit /opt/projects/maxup/staging/.env
+sudoedit /opt/projects/maxup/production/.env
+```
+
+Remplacer toutes les valeurs `REPLACE_*`. Les mots de passe PostgreSQL, le mot de passe Restic et les clés privées restent hors du dépôt.
+
+## Précontrôle et activation AUTO
+
+Le contrôle préalable ne nécessite pas encore `AUTO` :
+
+```bash
+sudo maxup-staging-check
+sudo maxup-production-check
+```
+
+Après validation du réseau, de Traefik, du domaine, de Restic et de la configuration Compose, activer séparément :
+
+```bash
+printf 'enabled\n' | sudo tee /opt/projects/maxup/staging/AUTO >/dev/null
+printf 'enabled\n' | sudo tee /opt/projects/maxup/production/AUTO >/dev/null
+sudo chmod 600 /opt/projects/maxup/staging/AUTO /opt/projects/maxup/production/AUTO
+```
+
+Arrêt d’urgence :
+
+```bash
+sudo mv /opt/projects/maxup/staging/AUTO /opt/projects/maxup/staging/AUTO.disabled
+sudo mv /opt/projects/maxup/production/AUTO /opt/projects/maxup/production/AUTO.disabled
+```
+
+Le fichier `AUTO` est conservé après une release réussie ; il reste donc persistant pendant le fonctionnement normal.
+
+## Traefik et Authelia
+
+Le répertoire file-provider réel est `/opt/infrastructure/traefik/dynamic`. Après validation du DNS Production, installer les fichiers :
+
+```bash
+export MAXUP_TRAEFIK_DYNAMIC_DIR=/opt/infrastructure/traefik/dynamic
+export MAXUP_STAGING_DOMAIN=maxup.demo.ginot-solutions.fr
+export MAXUP_PRODUCTION_DOMAIN=PRODUCTION_DOMAIN_VALIDATED_BY_ADMIN
+sudo -E bash deploy/vps/install-traefik.sh
+```
+
+Le fichier [maxup-staging.yml](./deploy/traefik/maxup-staging.yml) utilise exclusivement `maxup-forwardauth@file`, `security-headers@file` et `staging-noindex@file`. Il ne réutilise pas `ginot-forwardauth@file` ni le cookie StayCraft.
+
+Le fichier [maxup-authelia.yml](./deploy/traefik/maxup-authelia.yml) prépare le forward-auth vers `ginot-authelia`. Le fragment [maxup-session.yml.example](./deploy/authelia/maxup-session.yml.example) doit être fusionné manuellement dans la configuration Authelia existante après vérification de la version et de l’API `forward-auth`. Il définit le cookie indépendant `ginot_maxup_session` et le portail `auth.maxup.demo.ginot-solutions.fr`. Cette étape est conditionnelle à la validation DNS et ne modifie pas le portail ou les sessions StayCraft.
+
+## GitHub Actions et SSH
+
+Les workflows versionnés sont exactement :
+
+- [maxup-staging.yml](./.github/workflows/maxup-staging.yml) — `MaxUp - CI/CD Staging`, uniquement sur `push` vers `develop`.
+- [maxup-production.yml](./.github/workflows/maxup-production.yml) — `MaxUp - CI/CD Production`, uniquement sur `push` vers `main`.
+
+Aucun déploiement n’est déclenché par une Pull Request. Chaque workflow installe Node 24, exécute `npm ci`, les tests, les audits npm, le build Angular, la validation Compose, Gitleaks, construit et publie l’image GHCR, récupère son digest puis appelle la passerelle SSH forcée.
+
+La clé SSH GitHub Actions doit être dédiée à MaxUp et utiliser un `known_hosts` vérifié hors bande. La passerelle [maxup-ssh-gateway](./deploy/vps/maxup-ssh-gateway) n’autorise que :
+
+- `maxup-staging-check` et `maxup-production-check` ;
+- `maxup-staging-deploy <sha256:...> <commit>` et `maxup-production-deploy <sha256:...> <commit>`.
+
+Toute autre commande est refusée. Le sudoers [maxup-sudoers](./deploy/vps/maxup-sudoers) n’autorise que les scripts check/deploy dédiés ; les comptes CI/CD n’ont pas accès au socket Docker. Les scripts root, Compose, `.env` et secrets sont protégés contre leur modification.
+
+Secrets GitHub à configurer dans les environnements correspondants :
+
+| Environnement | Secrets |
+|---|---|
+| staging | `MAXUP_STAGING_SSH_KEY`, `MAXUP_STAGING_KNOWN_HOSTS`, `MAXUP_STAGING_SSH_HOST`, `MAXUP_STAGING_SSH_USER` |
+| production | `MAXUP_PRODUCTION_SSH_KEY`, `MAXUP_PRODUCTION_KNOWN_HOSTS`, `MAXUP_PRODUCTION_SSH_HOST`, `MAXUP_PRODUCTION_SSH_USER` |
 
 ## Migrations, sauvegarde et rollback
 
-Les migrations `api/migrations/*.sql` sont ordonnées. Le runner crée
-`schema_migrations`, calcule un SHA-256, utilise un verrou PostgreSQL et refuse
-une migration historique modifiée. Utiliser expand/contract ; toute migration
-destructive exige une procédure d’incident et une sauvegarde restaurée avec succès.
+Le script [migrate.js](./api/migrate.js) vérifie le checksum de chaque migration et utilise un verrou PostgreSQL. Une migration historique modifiée est refusée. Avant migration, [maxup-backup](./deploy/bin/maxup-backup) produit un dump PostgreSQL, le chiffre et le transmet à Restic ; une vérification Restic est exécutée.
 
-Installer Restic vers un dépôt distant chiffré, planifier une sauvegarde quotidienne
-de PostgreSQL, volumes et configuration, avec rétention et test périodique de
-restauration dans un namespace temporaire. Une sauvegarde non restaurée n’est pas fiable.
+Chaque release enregistre `SCHEMA_FINGERPRINT`, calculée depuis l’historique réel `schema_migrations`. [maxup-rollback](./deploy/bin/maxup-rollback) compare cette empreinte au schéma courant avant de redéployer une image précédente. Il ne se fie pas à une variable globale `MAXUP_SCHEMA_COMPATIBLE`. En cas de doute, l’opération crée `SUSPENDED` et bloque les déploiements suivants ; aucune ancienne base n’est restaurée automatiquement.
 
-En cas d’échec de rollout, revenir à la version précédente seulement si le schéma
-reste compatible :
+Commandes administratives installées :
 
 ```bash
-kubectl -n maxup-production rollout undo deployment/maxup-api
-kubectl -n maxup-production rollout undo deployment/maxup-frontend
-kubectl -n maxup-production rollout status deployment/maxup-api
+maxup-staging
+maxup-prod
+maxup-staging-deploy
+maxup-production-deploy
+maxup-production-release
+maxup-staging-rollback [commit]
+maxup-production-rollback [commit]
+maxup-staging-backup
+maxup-production-backup
+maxup-staging-ssh
+maxup-production-ssh
 ```
 
-Ne jamais restaurer automatiquement une ancienne base pouvant effacer des données
-récentes. Conserver les anciennes images GHCR pour un rollback.
+Le verrou `.deploy.lock` empêche les déploiements concurrents. [maxup-staging-backup.timer](./deploy/systemd/maxup-staging-backup.timer) et [maxup-production-backup.timer](./deploy/systemd/maxup-production-backup.timer) sont installés et activés par `install.sh`; les sauvegardes s’exécutent même si AUTO est suspendu. La rétention Restic est limitée au tag de l’environnement MaxUp.
 
-## Arrêt d’urgence
+## Transfert depuis Windows PowerShell
 
-```bash
-kubectl -n maxup-staging patch configmap maxup-deployment-control --type merge -p '{"data":{"enabled":"false"}}'
-kubectl -n maxup-production patch configmap maxup-deployment-control --type merge -p '{"data":{"enabled":"false"}}'
+Depuis la racine du dépôt, après validation locale :
+
+```powershell
+$Vps = '139.99.40.148'
+$Repo = (Get-Location).Path
+ssh $Vps 'mkdir -p /tmp/maxup-release'
+scp -r deploy DEPLOYMENT.md Dockerfile compose.yaml package.json package-lock.json api ${Vps}:/tmp/maxup-release/
+ssh $Vps 'sudo mkdir -p /opt/src/maxup && sudo cp -a /tmp/maxup-release/. /opt/src/maxup/'
 ```
 
-Réactiver avec `enabled: "true"` après analyse. Les droits doivent être réservés
-au compte CI/CD et aux administrateurs.
+Cette procédure ne lance pas l’installation. Elle transfère seulement les fichiers ; l’administrateur exécute ensuite les commandes d’installation et vérifie les secrets.
 
-## Supervision et VPS
+## Validation locale et limites
 
-Installer une supervision HTTP/HTTPS (Uptime Kuma ou équivalent), métriques
-ressources (Netdata/Prometheus), certificats, logs et alertes de jobs. Sur Ubuntu,
-conserver l’accès administrateur, activer UFW, Fail2ban, mises à jour de sécurité,
-SSH par clé et aucun port PostgreSQL public. Ces opérations distantes restent à
-exécuter par l’administrateur.
+Validations déjà réalisées : Angular 20→21 puis 21→22, `npm ci`, audits frontend/backend avec et sans dépendances de développement, build Angular, image fusionnée Node 24, `docker compose config`, démarrage PostgreSQL 17, migrations, healthcheck et service frontend/API.
+
+Les validations nécessitant le VPS réel — connexion SSH, Restic distant, DNS/TLS, rattachement Traefik persistant, Authelia, Netdata et Uptime Kuma — restent à exécuter par l’administrateur. Aucun VPS, secret, commit, push ou déploiement réel n’a été modifié par cet agent.
 
 ## Commandes quotidiennes
 
@@ -106,5 +160,4 @@ git commit -m "feat: ..."
 git push origin develop
 ```
 
-Après validation du staging, le même flux vers `main` déploie automatiquement la
-production. Aucune connexion SSH ou modification manuelle de Compose n’est requise.
+Après validation du Staging, un push vers `main` déclenche le pipeline Production.

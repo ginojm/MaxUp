@@ -1,0 +1,3 @@
+# Installed as /etc/sudoers.d/maxup-maxup (mode 0440, root:root).
+maxup-staging-deploy ALL=(root) NOPASSWD: /usr/local/sbin/maxup-staging-check, /usr/local/sbin/maxup-staging-deploy
+maxup-production-deploy ALL=(root) NOPASSWD: /usr/local/sbin/maxup-production-check, /usr/local/sbin/maxup-production-deploy

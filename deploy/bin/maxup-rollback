@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ENVIRONMENT="${1:?environment is required}"
+TARGET_COMMIT="${2:-}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+. /usr/local/lib/maxup-common.sh "$ENVIRONMENT"
+
+[ -n "$TARGET_COMMIT" ] || TARGET_COMMIT="$(find "$MAXUP_RELEASES" -type f -name '*.env' -printf '%T@ %p\n' | sort -nr | sed -n '2p' | cut -d' ' -f2- | xargs -r basename | sed 's/\.env$//')"
+[ -n "$TARGET_COMMIT" ] || die "no previous release found"
+TARGET_FILE="${MAXUP_RELEASES}/${TARGET_COMMIT}.env"
+[ -r "$TARGET_FILE" ] || die "release not found: ${TARGET_COMMIT}"
+TARGET_DIGEST="$(awk -F= '$1=="MAXUP_IMAGE_DIGEST" {print $2}' "$TARGET_FILE")"
+[ -n "$TARGET_DIGEST" ] || die "release has no digest"
+TARGET_SCHEMA_FINGERPRINT="$(awk -F= '$1=="SCHEMA_FINGERPRINT" {print $2}' "$TARGET_FILE")"
+[ -n "$TARGET_SCHEMA_FINGERPRINT" ] || { touch "${MAXUP_ROOT}/SUSPENDED"; die "release has no schema fingerprint; rollback suspended"; }
+CURRENT_SCHEMA_FINGERPRINT="$(schema_fingerprint)"
+[ "$CURRENT_SCHEMA_FINGERPRINT" = "$TARGET_SCHEMA_FINGERPRINT" ] || {
+  touch "${MAXUP_ROOT}/SUSPENDED"
+  die "effective schema is incompatible with target release; rollback suspended"
+}
+set_digest "$TARGET_DIGEST"
+compose pull app
+compose up -d --no-build app
+healthcheck
+log "application rollback completed to ${TARGET_COMMIT}"
