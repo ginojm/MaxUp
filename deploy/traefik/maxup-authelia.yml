@@ -1,11 +1,30 @@
 http:
+  routers:
+    maxup-authelia:
+      rule: "Host(`auth.maxup.demo.ginot-solutions.fr`)"
+      entryPoints:
+        - websecure
+      service: maxup-authelia
+      middlewares:
+        - security-headers@file
+        - staging-noindex@file
+      tls:
+        certResolver: letsencrypt
+
   middlewares:
     maxup-forwardauth:
       forwardAuth:
-        address: "http://ginot-authelia:9091/api/authz/forward-auth?rd=https://auth.maxup.demo.ginot-solutions.fr"
-        trustForwardHeader: true
-        authResponseHeaders:
-          - Remote-User
-          - Remote-Groups
-          - Remote-Name
-          - Remote-Email
+        address: "http://ginot-authelia:9091/api/authz/forward-auth"
+        trustForwardHeader: false
+        maxResponseBodySize: 8192
+        authRequestHeaders:
+          - Cookie
+          - Accept
+        addAuthCookiesToResponse:
+          - ginot_maxup_session
+
+  services:
+    maxup-authelia:
+      loadBalancer:
+        servers:
+          - url: "http://ginot-authelia:9091"

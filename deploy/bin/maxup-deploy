@@ -17,48 +17,82 @@ MIGRATION_DELTA=0
 MIGRATION_ATTEMPTED=0
 
 migration_count() {
-  compose exec -T -e "PGPASSWORD=${POSTGRES_APP_PASSWORD}" db psql -U "${POSTGRES_APP_USER}" -d maxup -Atqc "SELECT COUNT(*) FROM schema_migrations" 2>/dev/null || printf '0\n'
+  local error_file output status
+  error_file="$(mktemp)"
+  if output="$(compose exec -T -e "PGPASSWORD=${POSTGRES_APP_PASSWORD}" db psql -v ON_ERROR_STOP=1 -U "${POSTGRES_APP_USER}" -d maxup -Atqc "SELECT COUNT(*) FROM schema_migrations" 2>"$error_file")"; then
+    rm -f "$error_file"
+    printf '%s\n' "$output"
+    return 0
+  else
+    status=$?
+  fi
+  if grep -Fqi 'relation "schema_migrations" does not exist' "$error_file"; then
+    rm -f "$error_file"
+    printf '0\n'
+    return 0
+  fi
+  cat "$error_file" >&2
+  rm -f "$error_file"
+  return "$status"
 }
 
 ensure_app_role() {
   local escaped_user escaped_password
   escaped_user="$(printf '%s' "$POSTGRES_APP_USER" | sed 's/"/""/g')"
   escaped_password="$(printf '%s' "$POSTGRES_APP_PASSWORD" | sed "s/'/''/g")"
-  if ! compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db psql -U "$POSTGRES_ADMIN_USER" -d postgres -Atqc \
+  if compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db psql -U "$POSTGRES_ADMIN_USER" -d postgres -Atqc \
     "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '$POSTGRES_APP_USER'" | grep -qx 1; then
     compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db psql -U "$POSTGRES_ADMIN_USER" -d postgres \
-      -c "CREATE ROLE \"$escaped_user\" LOGIN PASSWORD '$escaped_password'"
+      -c "ALTER ROLE \"$escaped_user\" LOGIN PASSWORD '$escaped_password'"
   else
     compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db psql -U "$POSTGRES_ADMIN_USER" -d postgres \
-      -c "ALTER ROLE \"$escaped_user\" LOGIN PASSWORD '$escaped_password'"
+      -c "CREATE ROLE \"$escaped_user\" LOGIN PASSWORD '$escaped_password'"
   fi
   compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db psql -U "$POSTGRES_ADMIN_USER" -d postgres \
     -c "GRANT CONNECT ON DATABASE maxup TO \"$escaped_user\""
   compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db psql -U "$POSTGRES_ADMIN_USER" -d maxup \
     -c "GRANT USAGE, CREATE ON SCHEMA public TO \"$escaped_user\""
 }
-}
 
-on_error() {
-  log "deployment failed"
+
+on_exit() {
+  local status=$?
+  trap - EXIT
+  [ "$status" -eq 0 ] && exit 0
+  set +e
+  log "deployment failed with status ${status}"
   if [ -n "$PREVIOUS_DIGEST" ] && [ "$MIGRATION_ATTEMPTED" -eq 0 ] && [ "$SCHEMA_CHANGED" -eq 0 ]; then
     log "attempting application-only rollback to previous digest"
-    set_digest "$PREVIOUS_DIGEST"
-    compose pull app >/dev/null && compose up -d --no-build app >/dev/null || true
-  else
-    touch "${MAXUP_ROOT}/SUSPENDED"
-    log "automatic rollback skipped; deployments suspended"
+    if ( set_digest "$PREVIOUS_DIGEST" &&
+      compose pull app >/dev/null 2>&1 && verify_image_digest "$PREVIOUS_DIGEST" &&
+      compose up -d --no-build --wait --wait-timeout 120 app >/dev/null 2>&1 && healthcheck ); then
+      log "safe application rollback completed"
+      exit "$status"
+    fi
   fi
+  touch "${MAXUP_ROOT}/SUSPENDED"
+  log "automatic rollback skipped or failed; deployments suspended"
+  exit "$status"
 }
-trap on_error ERR
+trap on_exit EXIT
 
 [ ! -f "${MAXUP_ROOT}/SUSPENDED" ] || die "deployments are suspended"
 log "deploying ${COMMIT} at ${DIGEST}"
-compose up -d db
+compose up -d --wait --wait-timeout 120 db
+if [ "$ENVIRONMENT" = staging ]; then
+  compose --profile staging up -d --wait --wait-timeout 120 mailpit
+else
+  if [ -n "${MAXUP_MAILPIT_CONTAINER:-}" ] && docker inspect "$MAXUP_MAILPIT_CONTAINER" >/dev/null 2>&1; then
+    die "Mailpit container must not exist in Production: ${MAXUP_MAILPIT_CONTAINER}"
+  fi
+  production_mailpit_ids="$(docker ps -aq --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" --filter 'label=com.docker.compose.service=mailpit')"
+  [ -z "$production_mailpit_ids" ] || die "Mailpit Compose service must not exist in Production"
+fi
 ensure_app_role
 MAXUP_SKIP_LOCK=1 "$BACKUP_SCRIPT"
 set_digest "$DIGEST"
 compose pull app
+verify_image_digest "$DIGEST"
 BEFORE_MIGRATIONS="$(migration_count)"
 MIGRATION_ATTEMPTED=1
 compose run --rm --no-deps --entrypoint npm app run migrate
@@ -69,7 +103,8 @@ MIGRATION_DELTA=$((AFTER_MIGRATIONS - BEFORE_MIGRATIONS))
 SCHEMA_FINGERPRINT="$(schema_fingerprint)"
 [ -n "$SCHEMA_FINGERPRINT" ] || die "unable to calculate schema fingerprint"
 MIGRATION_ATTEMPTED=0
-compose up -d --no-build app
+compose up -d --no-build --wait --wait-timeout 120 app
+verify_image_digest "$DIGEST"
 healthcheck
 printf '%s\n' "MAXUP_COMMIT=${COMMIT}" "MAXUP_IMAGE_DIGEST=${DIGEST}" "MIGRATIONS_APPLIED=${MIGRATION_DELTA}" "SCHEMA_FINGERPRINT=${SCHEMA_FINGERPRINT}" "DEPLOYED_AT=$(date -u +%FT%TZ)" > "${MAXUP_RELEASES}/${COMMIT}.env"
 chmod 600 "${MAXUP_RELEASES}/${COMMIT}.env"

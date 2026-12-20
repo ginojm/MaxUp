@@ -20,6 +20,11 @@ Le VPS existant est Ubuntu 24.04 avec Docker, Docker Compose, Traefik `ginot-tra
 - Staging : réseau externe `ginot-proxy`, domaine `maxup.demo.ginot-solutions.fr`.
 - Production : réseau externe dédié `maxup-production-proxy`, domaine à définir par l’administrateur.
 - Mailpit existe uniquement dans le profil Staging et reste sur `maxup-internal`, sans route Traefik ni port public.
+
+À chaque déploiement Staging, `maxup-deploy` démarre `mailpit` avec `--profile staging --wait --wait-timeout 120` avant l’application. En Production, le script refuse la présence du conteneur Mailpit et ne démarre jamais ce profil.
+
+Vérification locale de l’envoi : après migration et démarrage du Staging, envoyer une requête `POST /api/inquiries`. L’API doit répondre `201`, puis `GET http://mailpit:8025/api/v1/messages` depuis le réseau Docker interne doit retourner `messages_count > 0`. Aucun port Mailpit n’est publié dans le Compose VPS.
+
 - Les utilisateurs existants `maxup-staging-deploy` et `maxup-production-deploy` sont conservés et ne sont pas ajoutés au groupe `docker`.
 
 ## Installation initiale du VPS
@@ -52,6 +57,10 @@ Remplacer toutes les valeurs `REPLACE_*`. Les mots de passe PostgreSQL, le mot d
 
 Chaque environnement utilise deux identités PostgreSQL distinctes : `maxup_admin` pour les opérations d’administration et les sauvegardes, et `maxup_app` pour l’application et les migrations. `POSTGRES_ADMIN_PASSWORD` et `POSTGRES_APP_PASSWORD` doivent être uniques, non vides, différents et non par défaut. Les secrets Restic sont également séparés : `/opt/projects/maxup/staging/secrets/restic-password` et `/opt/projects/maxup/production/secrets/restic-password`, tous deux en mode `600`.
 
+Le Staging utilise `SMTP_HOST=mailpit`, le port interne `1025`, `SMTP_SECURE=false` et un destinataire `INQUIRY_RECIPIENT`. La Production doit fournir son relais SMTP réel et ses variables `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` et `INQUIRY_RECIPIENT` ; elle ne démarre jamais Mailpit.
+
+Restic est appelé exclusivement via les wrappers root-only [maxup-staging-restic](./deploy/restic/maxup-staging-restic) et [maxup-production-restic](./deploy/restic/maxup-production-restic). Le wrapper Staging fixe le dépôt OVH `s3:https://s3.eu-west-par.io.cloud.ovh.net/ginot-maxup-staging-backups`, les options `s3.bucket-lookup=dns` et `s3.region=eu-west-par`, ainsi que les chemins d’identifiants et de mot de passe Staging. Le wrapper Production utilise `/etc/restic/maxup-production/repository`, sans valeur inventée dans Git. Les identifiants sont des fichiers root:root en `0600`; les wrappers sont installés root:root en `0750`.
+
 ## Précontrôle et activation AUTO
 
 Le contrôle préalable ne nécessite pas encore `AUTO` :
@@ -78,6 +87,15 @@ sudo mv /opt/projects/maxup/production/AUTO /opt/projects/maxup/production/AUTO.
 
 Le fichier `AUTO` est conservé après une release réussie ; il reste donc persistant pendant le fonctionnement normal.
 
+`install.sh` installe les unités Restic mais ne les active pas. Après configuration des deux secrets, exécuter le précontrôle puis activer uniquement le timer de l’environnement validé :
+
+```bash
+sudo bash deploy/vps/enable-backup-timer.sh staging
+sudo bash deploy/vps/enable-backup-timer.sh production
+```
+
+Cette commande refuse l’activation si les secrets, le réseau, Traefik, Restic ou la configuration ne sont pas valides.
+
 ## Traefik et Authelia
 
 Le répertoire file-provider réel est `/opt/infrastructure/traefik/dynamic`. Après validation du DNS Production, installer les fichiers :
@@ -85,9 +103,10 @@ Le répertoire file-provider réel est `/opt/infrastructure/traefik/dynamic`. Ap
 ```bash
 export MAXUP_TRAEFIK_DYNAMIC_DIR=/opt/infrastructure/traefik/dynamic
 export MAXUP_STAGING_DOMAIN=maxup.demo.ginot-solutions.fr
-export MAXUP_PRODUCTION_DOMAIN=PRODUCTION_DOMAIN_VALIDATED_BY_ADMIN
-sudo -E bash deploy/vps/install-traefik.sh
+sudo -E bash deploy/vps/install-traefik.sh staging
 ```
+
+L’installation Staging ne demande aucun domaine Production. Utiliser `install-traefik.sh production` séparément lorsque le domaine Production aura été défini, ou `install-traefik.sh all` lorsque les deux domaines sont disponibles.
 
 Le fichier [maxup-staging.yml](./deploy/traefik/maxup-staging.yml) utilise exclusivement `maxup-forwardauth@file`, `security-headers@file` et `staging-noindex@file`. Il ne réutilise pas `ginot-forwardauth@file` ni le cookie StayCraft.
 
@@ -142,7 +161,9 @@ maxup-staging-ssh
 maxup-production-ssh
 ```
 
-Le verrou `.deploy.lock` empêche les déploiements concurrents. [maxup-staging-backup.timer](./deploy/systemd/maxup-staging-backup.timer) et [maxup-production-backup.timer](./deploy/systemd/maxup-production-backup.timer) sont installés et activés par `install.sh`; les sauvegardes s’exécutent même si AUTO est suspendu. La rétention Restic est limitée au tag de l’environnement MaxUp.
+Le verrou `.deploy.lock` empêche les déploiements concurrents. [maxup-staging-backup.timer](./deploy/systemd/maxup-staging-backup.timer) et [maxup-production-backup.timer](./deploy/systemd/maxup-production-backup.timer) sont installés par `install.sh`, puis activés explicitement par `enable-backup-timer.sh` après précontrôle ; les sauvegardes s’exécutent même si AUTO est suspendu. La rétention Restic est limitée au tag de l’environnement MaxUp.
+
+Chaque sauvegarde contient le dump PostgreSQL et une archive de configuration (`compose.yml`, `.env`, `database/`). Les noms locaux sont horodatés. La rétention utilise `--group-by host,tags` pour éviter qu’un nouveau nom de fichier crée un groupe Restic distinct. Une récupération administrative se fait avec `maxup-restore <environment> <snapshot> /opt/projects/maxup/<environment>/restore`; la restauration PostgreSQL reste une opération manuelle contrôlée et n’écrase jamais automatiquement les données récentes.
 
 ## Transfert depuis Windows PowerShell
 

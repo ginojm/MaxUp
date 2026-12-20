@@ -17,8 +17,11 @@ docker network inspect "$EXPECTED_NETWORK" >/dev/null || die "missing Docker net
 docker inspect ginot-traefik >/dev/null || die "missing Traefik container: ginot-traefik"
 docker inspect -f '{{json .NetworkSettings.Networks}}' ginot-traefik | grep -q "\"${EXPECTED_NETWORK}\"" || die "Traefik is not attached to ${EXPECTED_NETWORK}"
 compose config >/dev/null
-command -v restic >/dev/null || die "restic is not installed"
-restic snapshots --latest 1 >/dev/null
+"$RESTIC_WRAPPER" snapshots --latest 1 >/dev/null
+if ! docker inspect "$MAXUP_APP_CONTAINER" >/dev/null 2>&1; then
+  printf 'preflight %s: OK (first deployment; application container not present)\n' "$ENVIRONMENT"
+  exit 0
+fi
 status="$(curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' "https://${MAXUP_DOMAIN}/api/health" || true)"
 if [ "$ENVIRONMENT" = staging ]; then
   case "$status" in 2??|3??|401) ;; *) die "unexpected HTTPS status: ${status}" ;; esac

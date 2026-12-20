@@ -1,0 +1,10 @@
+* text=auto
+
+# Linux deployment scripts and service units must remain LF on every checkout.
+*.sh text eol=lf
+deploy/bin/* text eol=lf
+deploy/lib/* text eol=lf
+deploy/vps/* text eol=lf
+deploy/systemd/* text eol=lf
+deploy/compose/database/* text eol=lf
+deploy/restic/* text eol=lf

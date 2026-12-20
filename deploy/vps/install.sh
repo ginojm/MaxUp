@@ -24,13 +24,27 @@ fi
 chown root:root "$ROOT/.env"
 chmod 600 "$ROOT/.env"
 install -m 755 "$REPO_DIR"/deploy/bin/* /usr/local/sbin/
+install -o root -g root -m 750 "$REPO_DIR/deploy/restic/maxup-${ENVIRONMENT}-restic" "/usr/local/sbin/maxup-${ENVIRONMENT}-restic"
 install -m 755 "$REPO_DIR/deploy/vps/maxup-ssh-gateway" /usr/local/sbin/maxup-ssh-gateway
-install -o root -g root -m 440 "$REPO_DIR/deploy/vps/maxup-sudoers" /etc/sudoers.d/maxup-maxup
-visudo -cf /etc/sudoers.d/maxup-maxup
+install -d -o root -g root -m 700 "/etc/restic/maxup-${ENVIRONMENT}"
+if [ -e "/etc/restic/maxup-${ENVIRONMENT}/credentials" ]; then
+  chown root:root "/etc/restic/maxup-${ENVIRONMENT}/credentials"
+  chmod 600 "/etc/restic/maxup-${ENVIRONMENT}/credentials"
+fi
+if [ "$ENVIRONMENT" = production ] && [ -e /etc/restic/maxup-production/repository ]; then
+  chown root:root /etc/restic/maxup-production/repository
+  chmod 600 /etc/restic/maxup-production/repository
+fi
+SUDOERS_TMP="$(mktemp /run/maxup-sudoers.XXXXXX)"
+trap 'rm -f "$SUDOERS_TMP"' EXIT
+install -o root -g root -m 440 "$REPO_DIR/deploy/vps/maxup-sudoers" "$SUDOERS_TMP"
+visudo -cf "$SUDOERS_TMP"
+install -o root -g root -m 440 "$SUDOERS_TMP" /etc/sudoers.d/maxup-maxup
+rm -f "$SUDOERS_TMP"
+trap - EXIT
 install -o root -g root -m 644 "$REPO_DIR/deploy/systemd/maxup-${ENVIRONMENT}-backup.service" "/etc/systemd/system/maxup-${ENVIRONMENT}-backup.service"
 install -o root -g root -m 644 "$REPO_DIR/deploy/systemd/maxup-${ENVIRONMENT}-backup.timer" "/etc/systemd/system/maxup-${ENVIRONMENT}-backup.timer"
 systemctl daemon-reload
-systemctl enable --now "maxup-${ENVIRONMENT}-backup.timer"
 if [ "$ENVIRONMENT" = production ]; then
   docker network inspect maxup-production-proxy >/dev/null 2>&1 || docker network create maxup-production-proxy
   docker network connect maxup-production-proxy ginot-traefik 2>/dev/null || true
@@ -41,4 +55,4 @@ if [ ! -e "$ROOT/AUTO" ] && [ ! -e "$ROOT/AUTO.disabled" ]; then
   printf 'disabled\n' > "$ROOT/AUTO.disabled"
   chmod 600 "$ROOT/AUTO.disabled"
 fi
-echo "Installed MaxUp ${ENVIRONMENT} in ${ROOT}; configure secrets, then create AUTO with only 'enabled'."
+echo "Installed MaxUp ${ENVIRONMENT} in ${ROOT}; configure secrets, run maxup-${ENVIRONMENT}-check, then enable the backup timer and create AUTO with only 'enabled'."

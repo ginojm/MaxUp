@@ -17,6 +17,11 @@ services:
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:4200}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: "${SMTP_FROM:-MaxUp <no-reply@maxup.local>}"
+      INQUIRY_RECIPIENT: ${INQUIRY_RECIPIENT:-}
     command: ["npm", "start"]
     depends_on:
       db:
@@ -63,16 +68,13 @@ services:
     image: axllent/mailpit:v1.27
     container_name: ${MAXUP_MAILPIT_CONTAINER:-maxup-local-mailpit}
     profiles: [staging]
-    networks: [maxup-internal, maxup-proxy]
+    networks: [maxup-internal]
     restart: unless-stopped
-    labels:
-      traefik.enable: "${MAXUP_TRAEFIK_ENABLE:-false}"
-      traefik.docker.network: ${MAXUP_TRAEFIK_NETWORK:-maxup-local-proxy}
-      traefik.http.routers.maxup-mail.rule: Host(`${MAXUP_MAIL_DOMAIN:-mail.localhost}`)
-      traefik.http.routers.maxup-mail.entrypoints: ${MAXUP_TRAEFIK_ENTRYPOINT:-websecure}
-      traefik.http.routers.maxup-mail.tls: "true"
-      traefik.http.routers.maxup-mail.middlewares: ${MAXUP_TRAEFIK_MIDDLEWARES:-}
-      traefik.http.services.maxup-mail.loadbalancer.server.port: "8025"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8025/api/v1/info >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
 
 volumes:
   maxup-data:

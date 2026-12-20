@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+[[ "$#" -eq 3 ]] || { echo 'usage: maxup-restore staging|production <snapshot> <target-directory>' >&2; exit 2; }
+ENVIRONMENT="$1"
+SNAPSHOT="$2"
+TARGET="$3"
+case "$ENVIRONMENT" in staging|production) ;; *) echo 'invalid environment' >&2; exit 2 ;; esac
+[[ "$SNAPSHOT" =~ ^[A-Za-z0-9._:@-]+$ ]] || { echo 'invalid Restic snapshot identifier' >&2; exit 2; }
+[[ "$TARGET" = "/opt/projects/maxup/${ENVIRONMENT}/restore" ]] || { echo 'restore target is restricted' >&2; exit 2; }
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+export MAXUP_REQUIRE_AUTO=0
+. /usr/local/lib/maxup-common.sh "$ENVIRONMENT"
+mkdir -p "$TARGET"
+chmod 700 "$TARGET"
+"$RESTIC_WRAPPER" restore "$SNAPSHOT" --target "$TARGET"
+printf 'Restic snapshot restored to %s; database restoration remains a manual reviewed operation.\n' "$TARGET"

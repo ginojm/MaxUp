@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+REPOSITORY='s3:https://s3.eu-west-par.io.cloud.ovh.net/ginot-maxup-staging-backups'
+CREDENTIALS_FILE='/etc/restic/maxup-staging/credentials'
+PASSWORD_FILE='/opt/projects/maxup/staging/secrets/restic-password'
+
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+secure_file() {
+  local file="$1"
+  [ -f "$file" ] || die "missing Restic secret: $file"
+  [ "$(stat -c '%u:%g' "$file")" = '0:0' ] || die "Restic secret must be root:root: $file"
+  [ "$(stat -c '%a' "$file")" = 600 ] || die "Restic secret must be mode 600: $file"
+}
+load_credentials() {
+  local line key value
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|\#*) continue ;; esac
+    [[ "$line" == *=* ]] || die "invalid S3 credentials line"
+    key="${line%%=*}"
+    value="${line#*=}"
+    case "$key" in AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN) export "$key=$value" ;; *) die "unauthorized S3 credential variable: $key" ;; esac
+  done < "$CREDENTIALS_FILE"
+  [ -n "${AWS_ACCESS_KEY_ID:-}" ] || die 'AWS_ACCESS_KEY_ID is missing'
+  [ -n "${AWS_SECRET_ACCESS_KEY:-}" ] || die 'AWS_SECRET_ACCESS_KEY is missing'
+}
+
+[ "$(id -u)" -eq 0 ] || die 'this wrapper must run as root'
+secure_file "$CREDENTIALS_FILE"
+secure_file "$PASSWORD_FILE"
+load_credentials
+command -v restic >/dev/null || die 'restic is not installed'
+exec restic --repo "$REPOSITORY" --password-file "$PASSWORD_FILE" \
+  -o s3.bucket-lookup=dns -o s3.region=eu-west-par "$@"

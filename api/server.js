@@ -1,5 +1,6 @@
 import cors from 'cors';
 import express from 'express';
+import nodemailer from 'nodemailer';
 import pg from 'pg';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,21 @@ const port = Number(process.env.PORT ?? 3000);
 const pool = new Pool();
 const app = express();
 const publicDirectory = join(dirname(fileURLToPath(import.meta.url)), 'public');
+const smtpHost = process.env.SMTP_HOST?.trim();
+const inquiryRecipient = process.env.INQUIRY_RECIPIENT?.trim();
+const mailTransport = smtpHost && inquiryRecipient
+  ? nodemailer.createTransport({
+      host: smtpHost,
+      port: Number(process.env.SMTP_PORT ?? 1025),
+      secure: process.env.SMTP_SECURE === 'true',
+      ...(process.env.SMTP_USER ? {
+        auth: {
+          user: process.env.SMTP_USER,
+          pass: process.env.SMTP_PASSWORD ?? '',
+        },
+      } : {}),
+    })
+  : null;
 
 app.use(cors({ origin: process.env.FRONTEND_ORIGIN ?? 'http://localhost:4200' }));
 app.use(express.json({ limit: '16kb' }));
@@ -84,6 +100,21 @@ app.post('/api/inquiries', async (request, response, next) => {
        RETURNING id`,
       [name.trim(), email.trim(), message.trim(), moduleId],
     );
+    if (mailTransport) {
+      await mailTransport.sendMail({
+        from: process.env.SMTP_FROM ?? 'MaxUp <no-reply@maxup.local>',
+        to: inquiryRecipient,
+        replyTo: email.trim(),
+        subject: `Nouvelle demande MaxUp${moduleSlug ? ` — ${moduleSlug}` : ''}`,
+        text: [
+          `Nom : ${name.trim()}`,
+          `E-mail : ${email.trim()}`,
+          moduleSlug ? `Formation : ${moduleSlug}` : null,
+          '',
+          message.trim(),
+        ].filter(Boolean).join('\n'),
+      });
+    }
     response.status(201).json({ id: result.rows[0].id });
   } catch (error) {
     next(error);

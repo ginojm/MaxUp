@@ -3,17 +3,20 @@ set -Eeuo pipefail
 [[ "$#" -eq 1 ]] || { echo 'usage: maxup-backup staging|production' >&2; exit 2; }
 ENVIRONMENT="$1"
 case "$ENVIRONMENT" in staging|production) ;; *) echo 'invalid environment' >&2; exit 2 ;; esac
+export MAXUP_REQUIRE_AUTO=0
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 . /usr/local/lib/maxup-common.sh "$ENVIRONMENT"
 
-command -v restic >/dev/null || die "restic is not installed"
-export RESTIC_REPOSITORY RESTIC_PASSWORD_FILE
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_FILE="${MAXUP_BACKUP_DIR}/postgres-${STAMP}.dump"
+CONFIG_ARCHIVE="${MAXUP_BACKUP_DIR}/config-${STAMP}.tar.gz"
 log "creating PostgreSQL backup ${STAMP}"
 compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db pg_dump -U "${POSTGRES_ADMIN_USER}" -d maxup -Fc > "$BACKUP_FILE"
 chmod 600 "$BACKUP_FILE"
-restic backup "$BACKUP_FILE" --tag "maxup-${MAXUP_ENVIRONMENT}"
-restic forget --tag "maxup-${MAXUP_ENVIRONMENT}" --keep-daily "${RESTIC_KEEP_DAILY:-7}" --keep-weekly "${RESTIC_KEEP_WEEKLY:-4}" --keep-monthly "${RESTIC_KEEP_MONTHLY:-12}" --prune
-restic check
+tar -C "$MAXUP_ROOT" -czf "$CONFIG_ARCHIVE" compose.yml .env database
+chmod 600 "$CONFIG_ARCHIVE"
+"$RESTIC_WRAPPER" backup "$BACKUP_FILE" "$CONFIG_ARCHIVE" --tag "maxup-${MAXUP_ENVIRONMENT}"
+"$RESTIC_WRAPPER" forget --tag "maxup-${MAXUP_ENVIRONMENT}" --group-by host,tags \
+  --keep-daily "${RESTIC_KEEP_DAILY:-7}" --keep-weekly "${RESTIC_KEEP_WEEKLY:-4}" --keep-monthly "${RESTIC_KEEP_MONTHLY:-12}" --prune
+"$RESTIC_WRAPPER" check
 log "backup completed"
