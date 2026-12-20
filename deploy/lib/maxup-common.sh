@@ -21,6 +21,24 @@ log() { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "$MAXUP_ENVIRONMENT" "$*" | t
 set -a
 . "$MAXUP_ENV_FILE"
 set +a
+case "$MAXUP_ENVIRONMENT" in staging|production) ;; *) die "invalid environment" ;; esac
+required_vars=(MAXUP_IMAGE_REPOSITORY MAXUP_DOMAIN POSTGRES_ADMIN_USER POSTGRES_ADMIN_PASSWORD POSTGRES_APP_USER POSTGRES_APP_PASSWORD RESTIC_REPOSITORY RESTIC_PASSWORD_FILE)
+for variable in "${required_vars[@]}"; do
+  [ -n "${!variable:-}" ] || die "missing ${variable}"
+  [[ "${!variable}" != *REPLACE_* ]] || die "${variable} contains a REPLACE_* placeholder"
+done
+[ "$MAXUP_IMAGE_REPOSITORY" = 'ghcr.io/ginojm/maxup' ] || die 'MAXUP_IMAGE_REPOSITORY must be ghcr.io/ginojm/maxup'
+[ "$POSTGRES_ADMIN_USER" != "$POSTGRES_APP_USER" ] || die 'PostgreSQL admin and application users must differ'
+[[ "$POSTGRES_ADMIN_USER" =~ ^[a-z_][a-z0-9_]*$ ]] || die 'invalid PostgreSQL admin username'
+[[ "$POSTGRES_APP_USER" =~ ^[a-z_][a-z0-9_]*$ ]] || die 'invalid PostgreSQL application username'
+[ "$POSTGRES_ADMIN_PASSWORD" != "$POSTGRES_APP_PASSWORD" ] || die 'PostgreSQL admin and application passwords must differ'
+case "$POSTGRES_ADMIN_PASSWORD:$POSTGRES_APP_PASSWORD" in *maxup_local*|*password*|*changeme*) die 'default or weak PostgreSQL password detected' ;; esac
+case "$MAXUP_ENVIRONMENT:$RESTIC_PASSWORD_FILE" in
+  staging:/opt/projects/maxup/staging/secrets/restic-password|production:/opt/projects/maxup/production/secrets/restic-password) ;;
+  *) die 'RESTIC_PASSWORD_FILE must be unique to the MaxUp environment' ;;
+esac
+[ -f "$RESTIC_PASSWORD_FILE" ] || die "missing Restic password file: $RESTIC_PASSWORD_FILE"
+[ "$(stat -c '%a' "$RESTIC_PASSWORD_FILE")" = 600 ] || die 'Restic password file must be mode 600'
 MAXUP_RELEASES="${MAXUP_RELEASES:-${MAXUP_ROOT}/releases}"
 MAXUP_BACKUP_DIR="${MAXUP_BACKUP_DIR:-${MAXUP_ROOT}/backups}"
 MAXUP_LOG_DIR="${MAXUP_LOG_DIR:-${MAXUP_ROOT}/deployment-logs}"
@@ -39,7 +57,7 @@ fi
 
 compose() { docker compose --env-file "$MAXUP_ENV_FILE" -f "$MAXUP_COMPOSE_FILE" "$@"; }
 schema_fingerprint() {
-  compose exec -T db psql -U maxup -d maxup -Atqc \
+  compose exec -T -e "PGPASSWORD=${POSTGRES_APP_PASSWORD}" db psql -U "${POSTGRES_APP_USER}" -d maxup -Atqc \
     "SELECT COALESCE(string_agg(version || ':' || checksum, ',' ORDER BY version), '') FROM schema_migrations" \
     | sha256sum | awk '{print $1}'
 }

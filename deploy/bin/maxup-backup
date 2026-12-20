@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-ENVIRONMENT="${1:?environment is required}"
+[[ "$#" -eq 1 ]] || { echo 'usage: maxup-backup staging|production' >&2; exit 2; }
+ENVIRONMENT="$1"
+case "$ENVIRONMENT" in staging|production) ;; *) echo 'invalid environment' >&2; exit 2 ;; esac
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 . /usr/local/lib/maxup-common.sh "$ENVIRONMENT"
 
@@ -9,7 +11,7 @@ export RESTIC_REPOSITORY RESTIC_PASSWORD_FILE
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_FILE="${MAXUP_BACKUP_DIR}/postgres-${STAMP}.dump"
 log "creating PostgreSQL backup ${STAMP}"
-compose exec -T db pg_dump -U maxup -d maxup -Fc > "$BACKUP_FILE"
+compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db pg_dump -U "${POSTGRES_ADMIN_USER}" -d maxup -Fc > "$BACKUP_FILE"
 chmod 600 "$BACKUP_FILE"
 restic backup "$BACKUP_FILE" --tag "maxup-${MAXUP_ENVIRONMENT}"
 restic forget --tag "maxup-${MAXUP_ENVIRONMENT}" --keep-daily "${RESTIC_KEEP_DAILY:-7}" --keep-weekly "${RESTIC_KEEP_WEEKLY:-4}" --keep-monthly "${RESTIC_KEEP_MONTHLY:-12}" --prune

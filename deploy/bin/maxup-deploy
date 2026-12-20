@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-ENVIRONMENT="${1:?environment is required}"
-DIGEST="${2:?image digest is required}"
-COMMIT="${3:?commit is required}"
+[[ "$#" -eq 3 ]] || { echo 'usage: maxup-deploy staging|production sha256:<64 hex> <40 hex commit>' >&2; exit 2; }
+ENVIRONMENT="$1"
+DIGEST="$2"
+COMMIT="$3"
+case "$ENVIRONMENT" in staging|production) ;; *) echo 'invalid environment' >&2; exit 2 ;; esac
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 . /usr/local/lib/maxup-common.sh "$ENVIRONMENT"
 
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "invalid commit SHA"
+[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || die "invalid image digest"
 PREVIOUS_DIGEST="${MAXUP_IMAGE_DIGEST:-}"
 BACKUP_SCRIPT="${SCRIPT_DIR}/maxup-${ENVIRONMENT}-backup"
 SCHEMA_CHANGED=0
@@ -14,7 +17,26 @@ MIGRATION_DELTA=0
 MIGRATION_ATTEMPTED=0
 
 migration_count() {
-  compose exec -T db psql -U maxup -d maxup -Atqc "SELECT COUNT(*) FROM schema_migrations" 2>/dev/null || printf '0\n'
+  compose exec -T -e "PGPASSWORD=${POSTGRES_APP_PASSWORD}" db psql -U "${POSTGRES_APP_USER}" -d maxup -Atqc "SELECT COUNT(*) FROM schema_migrations" 2>/dev/null || printf '0\n'
+}
+
+ensure_app_role() {
+  local escaped_user escaped_password
+  escaped_user="$(printf '%s' "$POSTGRES_APP_USER" | sed 's/"/""/g')"
+  escaped_password="$(printf '%s' "$POSTGRES_APP_PASSWORD" | sed "s/'/''/g")"
+  if ! compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db psql -U "$POSTGRES_ADMIN_USER" -d postgres -Atqc \
+    "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '$POSTGRES_APP_USER'" | grep -qx 1; then
+    compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db psql -U "$POSTGRES_ADMIN_USER" -d postgres \
+      -c "CREATE ROLE \"$escaped_user\" LOGIN PASSWORD '$escaped_password'"
+  else
+    compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db psql -U "$POSTGRES_ADMIN_USER" -d postgres \
+      -c "ALTER ROLE \"$escaped_user\" LOGIN PASSWORD '$escaped_password'"
+  fi
+  compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db psql -U "$POSTGRES_ADMIN_USER" -d postgres \
+    -c "GRANT CONNECT ON DATABASE maxup TO \"$escaped_user\""
+  compose exec -T -e "PGPASSWORD=${POSTGRES_ADMIN_PASSWORD}" db psql -U "$POSTGRES_ADMIN_USER" -d maxup \
+    -c "GRANT USAGE, CREATE ON SCHEMA public TO \"$escaped_user\""
+}
 }
 
 on_error() {
@@ -33,6 +55,7 @@ trap on_error ERR
 [ ! -f "${MAXUP_ROOT}/SUSPENDED" ] || die "deployments are suspended"
 log "deploying ${COMMIT} at ${DIGEST}"
 compose up -d db
+ensure_app_role
 MAXUP_SKIP_LOCK=1 "$BACKUP_SCRIPT"
 set_digest "$DIGEST"
 compose pull app

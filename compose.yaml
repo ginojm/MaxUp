@@ -12,12 +12,12 @@ services:
       PGHOST: db
       PGPORT: 5432
       PGDATABASE: maxup
-      PGUSER: maxup
-      PGPASSWORD: ${POSTGRES_PASSWORD:-maxup_local_dev}
+      PGUSER: ${POSTGRES_APP_USER:-maxup_app}
+      PGPASSWORD: ${POSTGRES_APP_PASSWORD:-maxup_local_app_dev}
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:4200}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-1025}
-    command: sh -c "npm run migrate && npm start"
+    command: ["npm", "start"]
     depends_on:
       db:
         condition: service_healthy
@@ -44,15 +44,17 @@ services:
     container_name: ${MAXUP_DB_CONTAINER:-maxup-local-db}
     environment:
       POSTGRES_DB: maxup
-      POSTGRES_USER: maxup
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-maxup_local_dev}
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-maxup_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-maxup_local_admin_dev}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-maxup_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-maxup_local_app_dev}
     volumes:
       - maxup-data:/var/lib/postgresql/data
-      - ./database/init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - ./deploy/compose/database/001-create-app-user.sh:/docker-entrypoint-initdb.d/001-create-app-user.sh:ro
     networks: [maxup-internal]
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U maxup -d maxup"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ADMIN_USER:-maxup_admin} -d maxup"]
       interval: 5s
       timeout: 5s
       retries: 10

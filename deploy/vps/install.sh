@@ -11,9 +11,10 @@ ROOT="/opt/projects/maxup/${ENVIRONMENT}"
 install -d -m 700 "$ROOT" "$ROOT/releases" "$ROOT/backups" "$ROOT/deployment-logs" "$ROOT/secrets"
 install -d -m 700 "$ROOT/database"
 install -m 640 "$REPO_DIR/deploy/compose/compose.yml" "$ROOT/compose.yml"
-install -m 640 "$REPO_DIR/deploy/compose/database/init.sql" "$ROOT/database/init.sql"
-chown root:root "$ROOT/compose.yml" "$ROOT/database/init.sql"
-chmod 640 "$ROOT/compose.yml" "$ROOT/database/init.sql"
+install -m 755 "$REPO_DIR/deploy/compose/database/001-create-app-user.sh" "$ROOT/database/001-create-app-user.sh"
+chown root:root "$ROOT/compose.yml" "$ROOT/database/001-create-app-user.sh"
+chmod 640 "$ROOT/compose.yml"
+chmod 755 "$ROOT/database/001-create-app-user.sh"
 install -d -m 755 /usr/local/lib
 install -m 644 "$REPO_DIR/deploy/lib/maxup-common.sh" /usr/local/lib/maxup-common.sh
 if [ ! -e "$ROOT/.env" ]; then

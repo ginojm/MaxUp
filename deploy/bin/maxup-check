@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 ENVIRONMENT="${1:?environment is required}"
+[[ "$#" -eq 1 ]] || { echo 'usage: maxup-check staging|production' >&2; exit 2; }
+case "$ENVIRONMENT" in staging|production) ;; *) echo 'invalid environment' >&2; exit 2 ;; esac
 export MAXUP_REQUIRE_AUTO=0
 . /usr/local/lib/maxup-common.sh "$ENVIRONMENT"
 
 EXPECTED_NETWORK="ginot-proxy"
 [ "$ENVIRONMENT" = staging ] || EXPECTED_NETWORK="maxup-production-proxy"
-grep -qv 'REPLACE_' "$MAXUP_ENV_FILE" || die "replace all REPLACE_* values first"
+! grep -q 'REPLACE_' "$MAXUP_ENV_FILE" || die "replace all REPLACE_* values first"
 grep -q '^MAXUP_DOMAIN=.' "$MAXUP_ENV_FILE" || die "MAXUP_DOMAIN is missing"
+[ -f "$RESTIC_PASSWORD_FILE" ] || die "missing Restic password file: $RESTIC_PASSWORD_FILE"
+restic_mode="$(stat -c '%a' "$RESTIC_PASSWORD_FILE")"
+[ "$restic_mode" = 600 ] || die "Restic password file must be mode 600"
 docker network inspect "$EXPECTED_NETWORK" >/dev/null || die "missing Docker network: $EXPECTED_NETWORK"
 docker inspect ginot-traefik >/dev/null || die "missing Traefik container: ginot-traefik"
 docker inspect -f '{{json .NetworkSettings.Networks}}' ginot-traefik | grep -q "\"${EXPECTED_NETWORK}\"" || die "Traefik is not attached to ${EXPECTED_NETWORK}"

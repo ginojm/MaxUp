@@ -4,6 +4,8 @@
 
 MaxUp utilise une image applicative fusionnée et multi-stage : Angular 22 est compilé avec Node.js 24, puis l’API Node.js sert l’API et les ressources frontend statiques. PostgreSQL 17 reste un conteneur séparé, uniquement sur le réseau interne. Aucun port PostgreSQL ou applicatif n’est publié sur l’hôte ; Traefik atteint l’application par le réseau Docker.
 
+Le Compose installé sur le VPS est strictement pull-only : il ne contient aucun bloc `build`. Le déploiement exige un digest SHA256 et ne peut utiliser que `ghcr.io/ginojm/maxup`.
+
 Le VPS existant est Ubuntu 24.04 avec Docker, Docker Compose, Traefik `ginot-traefik`, Authelia, Restic, Netdata et Uptime Kuma. MaxUp ne réutilise aucun volume, secret ou réseau privé de StayCraft.
 
 ```text
@@ -17,6 +19,7 @@ Le VPS existant est Ubuntu 24.04 avec Docker, Docker Compose, Traefik `ginot-tra
 
 - Staging : réseau externe `ginot-proxy`, domaine `maxup.demo.ginot-solutions.fr`.
 - Production : réseau externe dédié `maxup-production-proxy`, domaine à définir par l’administrateur.
+- Mailpit existe uniquement dans le profil Staging et reste sur `maxup-internal`, sans route Traefik ni port public.
 - Les utilisateurs existants `maxup-staging-deploy` et `maxup-production-deploy` sont conservés et ne sont pas ajoutés au groupe `docker`.
 
 ## Installation initiale du VPS
@@ -39,9 +42,15 @@ sudo install -o root -g root -m 600 deploy/env/staging.env.example /opt/projects
 sudo install -o root -g root -m 600 deploy/env/production.env.example /opt/projects/maxup/production/.env
 sudoedit /opt/projects/maxup/staging/.env
 sudoedit /opt/projects/maxup/production/.env
+# À exécuter une seule fois, uniquement si les fichiers n’existent pas déjà.
+sudo sh -c '[ -e /opt/projects/maxup/staging/secrets/restic-password ] || (umask 077; openssl rand -hex 32 > /opt/projects/maxup/staging/secrets/restic-password)'
+sudo sh -c '[ -e /opt/projects/maxup/production/secrets/restic-password ] || (umask 077; openssl rand -hex 32 > /opt/projects/maxup/production/secrets/restic-password)'
+sudo chmod 600 /opt/projects/maxup/staging/secrets/restic-password /opt/projects/maxup/production/secrets/restic-password
 ```
 
 Remplacer toutes les valeurs `REPLACE_*`. Les mots de passe PostgreSQL, le mot de passe Restic et les clés privées restent hors du dépôt.
+
+Chaque environnement utilise deux identités PostgreSQL distinctes : `maxup_admin` pour les opérations d’administration et les sauvegardes, et `maxup_app` pour l’application et les migrations. `POSTGRES_ADMIN_PASSWORD` et `POSTGRES_APP_PASSWORD` doivent être uniques, non vides, différents et non par défaut. Les secrets Restic sont également séparés : `/opt/projects/maxup/staging/secrets/restic-password` et `/opt/projects/maxup/production/secrets/restic-password`, tous deux en mode `600`.
 
 ## Précontrôle et activation AUTO
 
@@ -113,6 +122,10 @@ Le script [migrate.js](./api/migrate.js) vérifie le checksum de chaque migratio
 
 Chaque release enregistre `SCHEMA_FINGERPRINT`, calculée depuis l’historique réel `schema_migrations`. [maxup-rollback](./deploy/bin/maxup-rollback) compare cette empreinte au schéma courant avant de redéployer une image précédente. Il ne se fie pas à une variable globale `MAXUP_SCHEMA_COMPATIBLE`. En cas de doute, l’opération crée `SUSPENDED` et bloque les déploiements suivants ; aucune ancienne base n’est restaurée automatiquement.
 
+Les migrations ne sont jamais lancées par le démarrage du conteneur applicatif. Le déploiement démarre ou attend PostgreSQL, crée/répare idempotemment le rôle `maxup_app`, effectue la sauvegarde Restic, puis lance `npm run migrate` dans un conteneur ponctuel avant de démarrer la nouvelle application.
+
+Le premier déploiement est donc pris en charge : le volume PostgreSQL est initialisé avec `maxup_admin`, le rôle `maxup_app` est créé, la base est sauvegardée même si elle est vide, puis les migrations sont appliquées. Les déploiements suivants réutilisent le volume et ne réappliquent pas les migrations déjà enregistrées.
+
 Commandes administratives installées :
 
 ```bash
@@ -147,7 +160,9 @@ Cette procédure ne lance pas l’installation. Elle transfère seulement les fi
 
 ## Validation locale et limites
 
-Validations déjà réalisées : Angular 20→21 puis 21→22, `npm ci`, audits frontend/backend avec et sans dépendances de développement, build Angular, image fusionnée Node 24, `docker compose config`, démarrage PostgreSQL 17, migrations, healthcheck et service frontend/API.
+Validations déjà réalisées : Angular 20→21 puis 21→22, `npm ci`, audits frontend/backend avec et sans dépendances de développement, build Angular, image fusionnée Node 24, `docker compose config`, démarrage PostgreSQL 17 avec `maxup_admin`/`maxup_app`, migrations, healthcheck et service frontend/API. Le scénario de base vide a confirmé la création des deux rôles distincts.
+
+Les scripts contrôlent aussi leurs arguments lorsqu’ils sont appelés directement en root : environnement limité à `staging|production`, digest au format `sha256:<64 hex>`, commit de 40 caractères et nombre d’arguments strict. La passerelle SSH n’est donc pas l’unique barrière.
 
 Les validations nécessitant le VPS réel — connexion SSH, Restic distant, DNS/TLS, rattachement Traefik persistant, Authelia, Netdata et Uptime Kuma — restent à exécuter par l’administrateur. Aucun VPS, secret, commit, push ou déploiement réel n’a été modifié par cet agent.
 

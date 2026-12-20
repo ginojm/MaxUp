@@ -2,22 +2,19 @@ name: ${COMPOSE_PROJECT_NAME:-maxup-local}
 
 services:
   app:
-    image: ${MAXUP_IMAGE_REPOSITORY:-maxup-app:local}${MAXUP_IMAGE_DIGEST:+@${MAXUP_IMAGE_DIGEST}}
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ${MAXUP_IMAGE_REPOSITORY}${MAXUP_IMAGE_DIGEST:+@${MAXUP_IMAGE_DIGEST}}
     container_name: ${MAXUP_APP_CONTAINER:-maxup-local-app}
     environment:
       PORT: 3000
       PGHOST: db
       PGPORT: 5432
       PGDATABASE: maxup
-      PGUSER: maxup
-      PGPASSWORD: ${POSTGRES_PASSWORD:-maxup_local_dev}
+      PGUSER: ${POSTGRES_APP_USER}
+      PGPASSWORD: ${POSTGRES_APP_PASSWORD}
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:4200}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-1025}
-    command: sh -c "npm run migrate && npm start"
+    command: ["npm", "start"]
     depends_on:
       db:
         condition: service_healthy
@@ -29,30 +26,23 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
-    labels:
-      traefik.enable: "${MAXUP_TRAEFIK_ENABLE:-false}"
-      traefik.docker.network: ${MAXUP_TRAEFIK_NETWORK:-maxup-local-proxy}
-      traefik.http.routers.maxup.rule: Host(`${MAXUP_DOMAIN:-localhost}`)
-      traefik.http.routers.maxup.entrypoints: ${MAXUP_TRAEFIK_ENTRYPOINT:-websecure}
-      traefik.http.routers.maxup.tls: "true"
-      traefik.http.routers.maxup.tls.certresolver: ${MAXUP_TRAEFIK_CERTRESOLVER:-letsencrypt}
-      traefik.http.routers.maxup.middlewares: ${MAXUP_TRAEFIK_MIDDLEWARES:-}
-      traefik.http.services.maxup.loadbalancer.server.port: "3000"
 
   db:
     image: postgres:17-alpine
     container_name: ${MAXUP_DB_CONTAINER:-maxup-local-db}
     environment:
       POSTGRES_DB: maxup
-      POSTGRES_USER: maxup
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-maxup_local_dev}
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
     volumes:
       - maxup-data:/var/lib/postgresql/data
-      - ./database/init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - ./database/001-create-app-user.sh:/docker-entrypoint-initdb.d/001-create-app-user.sh:ro
     networks: [maxup-internal]
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U maxup -d maxup"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ADMIN_USER} -d maxup"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -61,16 +51,8 @@ services:
     image: axllent/mailpit:v1.27
     container_name: ${MAXUP_MAILPIT_CONTAINER:-maxup-local-mailpit}
     profiles: [staging]
-    networks: [maxup-internal, maxup-proxy]
+    networks: [maxup-internal]
     restart: unless-stopped
-    labels:
-      traefik.enable: "${MAXUP_TRAEFIK_ENABLE:-false}"
-      traefik.docker.network: ${MAXUP_TRAEFIK_NETWORK:-maxup-local-proxy}
-      traefik.http.routers.maxup-mail.rule: Host(`${MAXUP_MAIL_DOMAIN:-mail.localhost}`)
-      traefik.http.routers.maxup-mail.entrypoints: ${MAXUP_TRAEFIK_ENTRYPOINT:-websecure}
-      traefik.http.routers.maxup-mail.tls: "true"
-      traefik.http.routers.maxup-mail.middlewares: ${MAXUP_TRAEFIK_MIDDLEWARES:-}
-      traefik.http.services.maxup-mail.loadbalancer.server.port: "8025"
 
 volumes:
   maxup-data:
