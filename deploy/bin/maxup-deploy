@@ -65,7 +65,7 @@ on_exit() {
     log "attempting application-only rollback to previous digest"
     if ( set_digest "$PREVIOUS_DIGEST" &&
       compose pull app >/dev/null 2>&1 && verify_image_digest "$PREVIOUS_DIGEST" &&
-      compose up -d --no-build --wait --wait-timeout 120 app >/dev/null 2>&1 && healthcheck ); then
+      compose up -d --no-build --wait --wait-timeout 120 app >/dev/null 2>&1 && verify_image_digest "$PREVIOUS_DIGEST" running && healthcheck ); then
       log "safe application rollback completed"
       exit "$status"
     fi
@@ -74,9 +74,8 @@ on_exit() {
   log "automatic rollback skipped or failed; deployments suspended"
   exit "$status"
 }
-trap on_exit EXIT
-
 [ ! -f "${MAXUP_ROOT}/SUSPENDED" ] || die "deployments are suspended"
+trap on_exit EXIT
 log "deploying ${COMMIT} at ${DIGEST}"
 compose up -d --wait --wait-timeout 120 db
 if [ "$ENVIRONMENT" = staging ]; then
@@ -89,6 +88,9 @@ else
   [ -z "$production_mailpit_ids" ] || die "Mailpit Compose service must not exist in Production"
 fi
 ensure_app_role
+if docker inspect "$MAXUP_APP_CONTAINER" >/dev/null 2>&1; then
+  compose stop app
+fi
 MAXUP_SKIP_LOCK=1 "$BACKUP_SCRIPT"
 set_digest "$DIGEST"
 compose pull app
@@ -104,7 +106,7 @@ SCHEMA_FINGERPRINT="$(schema_fingerprint)"
 [ -n "$SCHEMA_FINGERPRINT" ] || die "unable to calculate schema fingerprint"
 MIGRATION_ATTEMPTED=0
 compose up -d --no-build --wait --wait-timeout 120 app
-verify_image_digest "$DIGEST"
+verify_image_digest "$DIGEST" running
 healthcheck
 printf '%s\n' "MAXUP_COMMIT=${COMMIT}" "MAXUP_IMAGE_DIGEST=${DIGEST}" "MIGRATIONS_APPLIED=${MIGRATION_DELTA}" "SCHEMA_FINGERPRINT=${SCHEMA_FINGERPRINT}" "DEPLOYED_AT=$(date -u +%FT%TZ)" > "${MAXUP_RELEASES}/${COMMIT}.env"
 chmod 600 "${MAXUP_RELEASES}/${COMMIT}.env"

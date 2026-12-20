@@ -19,7 +19,13 @@ load_credentials() {
     [[ "$line" == *=* ]] || die "invalid S3 credentials line"
     key="${line%%=*}"
     value="${line#*=}"
-    case "$key" in AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN) export "$key=$value" ;; *) die "unauthorized S3 credential variable: $key" ;; esac
+    case "$key" in
+      AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN) export "$key=$value" ;;
+      AWS_DEFAULT_REGION) [ "$value" = "eu-west-par" ] || die "invalid S3 region" ;;
+      RESTIC_REPOSITORY) [ "$value" = "$REPOSITORY" ] || die "invalid repository" ;;
+      RESTIC_PASSWORD_FILE) [ "$value" = "$PASSWORD_FILE" ] || die "invalid password file" ;;
+      *) die "unauthorized S3 credential variable: $key" ;;
+    esac
   done < "$CREDENTIALS_FILE"
   [ -n "${AWS_ACCESS_KEY_ID:-}" ] || die 'AWS_ACCESS_KEY_ID is missing'
   [ -n "${AWS_SECRET_ACCESS_KEY:-}" ] || die 'AWS_SECRET_ACCESS_KEY is missing'

@@ -85,13 +85,13 @@ fi
 
 compose() { docker compose --env-file "$MAXUP_ENV_FILE" -f "$MAXUP_COMPOSE_FILE" "$@"; }
 verify_image_digest() {
-  local digest="$1" expected configured actual
+  local digest="$1" phase="${2:-}" expected configured actual
   [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "invalid image digest"
   expected="${MAXUP_IMAGE_REPOSITORY}@${digest}"
   configured="$(compose config --images | grep -Fx "$expected" || true)"
   [ "$configured" = "$expected" ] || die "Compose image does not match requested digest: ${expected}"
   docker image inspect "$expected" >/dev/null || die "requested image digest is not present locally: ${expected}"
-  if docker inspect "$MAXUP_APP_CONTAINER" >/dev/null 2>&1; then
+  if [ "$phase" = running ]; then
     actual="$(docker inspect --format '{{.Config.Image}}' "$MAXUP_APP_CONTAINER")"
     [ "$actual" = "$expected" ] || die "running app image does not match requested digest: ${actual}"
   fi
