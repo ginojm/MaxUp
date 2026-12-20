@@ -75,4 +75,4 @@ jobs:
           printf '%s\n' '${{ secrets.MAXUP_PRODUCTION_KNOWN_HOSTS }}' > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
       - name: Deploy immutable digest over restricted SSH
-        run: ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "${{ secrets.MAXUP_PRODUCTION_SSH_USER }}@${{ secrets.MAXUP_PRODUCTION_SSH_HOST }}" "maxup-production-deploy '${{ steps.image.outputs.digest }}' '${{ github.sha }}'"
+        run: ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "${{ secrets.MAXUP_PRODUCTION_SSH_USER }}@${{ secrets.MAXUP_PRODUCTION_SSH_HOST }}" "maxup-production-deploy ${{ steps.image.outputs.digest }} ${{ github.sha }}"
